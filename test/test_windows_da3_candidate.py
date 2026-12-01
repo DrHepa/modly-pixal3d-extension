@@ -247,9 +247,11 @@ class WindowsDA3CandidateTests(unittest.TestCase):
             self.assertEqual(argv[:3], [str(python), "-I", "-B"])
             self.assertEqual({key: value for key, value in env.items() if key.upper().startswith("PIP_")},
                              {"PIP_CONFIG_FILE": os.devnull})
-            for key in ("pYtHonPaTH", "HF_TOKEN", "TRITON_PTXAS_PATH"):
-                self.assertNotIn(key, env)
-            self.assertEqual(env["SystemRoot"], "Windows")
+            # os.environ normalizes keys to uppercase on Windows.
+            normalized_env = {key.upper(): value for key, value in env.items()}
+            for key in ("PYTHONPATH", "HF_TOKEN", "TRITON_PTXAS_PATH"):
+                self.assertNotIn(key, normalized_env)
+            self.assertEqual(normalized_env["SYSTEMROOT"], "Windows")
             self.assertEqual(env["TMP"], str(root))
             self.assertEqual(env["HF_HUB_OFFLINE"], "1")
 
