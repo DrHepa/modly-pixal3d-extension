@@ -195,7 +195,7 @@ print(json.dumps(receipt,sort_keys=True))
         assert [p.relative_to(extension/'models').as_posix() for p in (extension/'models').rglob('*') if p.is_file()] == ['pixal3d/readiness.json']
         assert not any(p.is_file() for cache in ('hf-cache','torch-cache') for p in (extension/cache).rglob('*'))
         for pattern in ('test_blackwell_advanced.py', 'test_blackwell_review_regressions.py', 'test_windows_scene_runtime.py', 'test_windows_scene_ptxas.py', 'test_windows_advanced_artifacts.py',
-                        'test_worldsculpt_runtime.py', 'test_scene_prepare_runtime.py'):
+                        'test_worldsculpt_runtime.py', 'test_scene_prepare_runtime.py', 'test_multiview_naf_import.py'):
             run([primary,'-m','unittest','discover','-s','test','-p',pattern], extension, pattern.removesuffix('.py'))
         summary.update(package_installation='PASS', repair='PASS', scene_prep_native='BLOCKED', hardware='NOT_QUALIFIED')
     except BaseException as exc:

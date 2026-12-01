@@ -168,13 +168,23 @@ For missing weights (`mv_assets_missing`), use **Models**. Auto calibration
 runtime failures (`mv_calibration_runtime_unavailable`) are not missing weights;
 retain the exact diagnostic and use extension **Repair** for supported runtime
 lanes. Repair does not enable an unsupported GPU such as the current Windows
-Ampere Auto lane. `mv_calibration_unsupported_platform` identifies an unavailable
+Ampere or Ada Auto lane. `mv_calibration_unsupported_platform` identifies an unavailable
 calibration platform; `mv_runtime_missing` still identifies the primary MV module.
 If Auto calibration is unavailable and the primary MV runtime is working, try
 **View Layout → Declared roles** with two equal-sized images of the same object:
 assign their actual directions (one **Front** and one distinct view) and start
 with **Low VRAM** at 1024. This bypasses Auto calibration; it does not provision
 Scene Prep, repair Modly registration, or guarantee that inference fits your GPU.
+
+If Windows MV fails with `AttrsDescriptor` while importing NAF/NATTEN, update to
+Pixal3D 0.7.6 or later. MV now applies the existing Windows NATTEN compatibility
+guard before importing NAF; no manual Torch or Triton changes are needed for
+this fix. It does not enable Auto calibration on additional GPU families.
+If Modly reports interrupted registration after **Repair**, check
+**Settings → Logs → App** and retain the first `[ext-repair]` error and nearby
+lines. A missing Scene Prep environment on an unsupported lane is not a reason
+to redownload weights or move the extension directory.
+
 On Windows x64 with Python 3.11/3.12, Modly's `cuda_version` is driver capability,
 not the installed PyTorch CUDA ABI. Pre-Blackwell GPUs with capability ≥12.4 select
 the published cu124 wheelhouse, including newer drivers reporting 12.8. Setup

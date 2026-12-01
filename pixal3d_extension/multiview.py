@@ -549,13 +549,15 @@ def run_multiview(
             if real_inference:
                 configure_mv_hf_cache(workspace_dir)
                 _verify_naf_checkpoint(Path(naf_path).resolve())
-                _verified_naf_hubconf()
                 if not mv_runtime_available():
                     raise RuntimeError("Pixal3D MV Python wheel is not installed; the published single-view wheelhouse is insufficient")
                 from pixal3d_extension import runtime
                 runtime._prepare_runtime_compat()
                 runtime._install_windows_native_module_aliases()
+                # Import NATTEN with the existing Windows compatibility guard
+                # before NAF imports it transitively through hubconf.
                 runtime._install_natten_fallback()
+                _verified_naf_hubconf()
                 runtime._silence_flex_gemm_autotuners()
                 from pixal3d_extension.vendor import inference_mv
                 dino_path = str(base / "auxiliary" / "dinov3")
