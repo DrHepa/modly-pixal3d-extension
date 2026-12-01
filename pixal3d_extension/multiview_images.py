@@ -17,7 +17,7 @@ from PIL import Image, UnidentifiedImageError
 
 from .scene_prepare import _run_worker, offline_environment, validate_da3_weights
 from .scene_prepare_contract import validate_workspace_output_parent
-from .scene_prepare_lane import python_path, validate_da3_runtime
+from .scene_prepare_lane import da3_runtime_module_root, python_path, validate_da3_runtime
 
 
 MAX_IMAGE_BYTES = 64 * 1024 * 1024
@@ -583,7 +583,7 @@ def _validate_auto_camera_coverage(transforms_path: Path) -> None:
 
 def _estimate_cameras(
     frame_paths: list[Path], da3_root: Path, staging: Path, extension_root: Path,
-    *, progress_cb=None, cancel_event=None,
+    *, progress_cb=None, cancel_event=None, candidate_python: Path | None = None,
 ) -> Path:
     job = {
         "schema": "modly.pixal3d-mv-camera-job.v1",
@@ -599,10 +599,20 @@ def _estimate_cameras(
     try:
         json.dump(job, handle, sort_keys=True)
         handle.close()
+        cache = staging / ".da3-cache"
+        if candidate_python is None:
+            argv = [str(python_path(extension_root)), "-m",
+                    "pixal3d_extension.multiview_camera_worker", str(job_path)]
+            env = offline_environment(cache, extension_root)
+        else:
+            from .windows_scene_runtime import da3_candidate_worker_command, da3_candidate_worker_environment
+
+            env = da3_candidate_worker_environment(extension_root, candidate_python, cache)
+            argv = da3_candidate_worker_command(extension_root, candidate_python, job_path)
         result = _run_worker(
-            [str(python_path(extension_root)), "-m", "pixal3d_extension.multiview_camera_worker", str(job_path)],
+            argv,
             cwd=extension_root,
-            env=offline_environment(staging / ".da3-cache", extension_root),
+            env=env,
             progress_cb=progress_cb,
             cancel_event=cancel_event,
             output_field="transforms_path",
@@ -631,12 +641,15 @@ def run_multiview_from_images(
     images = validate_ordered_images(primary_image_bytes, extra_image_paths, workspace_dir)
     images, role_provenance = _apply_declared_view_roles(images, extra_image_paths, params)
     _check_cancel(cancel_event)
-    extension_root = Path(__file__).resolve().parent.parent
+    candidate_python = None
     if role_provenance is None:
         if da3_root is None:
             raise ValueError("Automatic camera calibration requires DA3 Base managed weights")
         validate_da3_weights(Path(da3_root))
-        validate_da3_runtime(extension_root)
+        extension_root = da3_runtime_module_root(__file__, package_module=True)
+        runtime = validate_da3_runtime(extension_root)
+        if isinstance(runtime, dict) and runtime.get("status") == "experimental-da3-probe-passed":
+            candidate_python = Path(runtime["candidate_python"])
     _check_cancel(cancel_event)
     workspace = Path(workspace_dir).resolve(strict=True)
     output = validate_workspace_output_parent(Path(output_dir), workspace, "MV output directory")
@@ -662,7 +675,7 @@ def run_multiview_from_images(
                 progress_cb(3, "Estimating consistent cameras with DA3 Base")
             transforms_path = _estimate_cameras(
                 frames, Path(da3_root), staging, extension_root,
-                progress_cb=progress_cb, cancel_event=cancel_event,
+                progress_cb=progress_cb, cancel_event=cancel_event, candidate_python=candidate_python,
             )
             _validate_auto_camera_coverage(transforms_path)
             provenance = {

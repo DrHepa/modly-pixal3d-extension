@@ -180,7 +180,7 @@ class Pixal3DGenerator(BaseGenerator):
     def _mv_calibration_status(self) -> tuple[dict | None, Exception | None]:
         """Classify an explicitly selected Auto preflight, preserving its cause."""
         from pixal3d_extension.scene_prepare import validate_da3_weights
-        from pixal3d_extension.scene_prepare_lane import da3_capability, validate_da3_runtime
+        from pixal3d_extension.scene_prepare_lane import da3_capability, da3_runtime_module_root, validate_da3_runtime
 
         try:
             validate_da3_weights(self._da3_source())
@@ -193,7 +193,7 @@ class Pixal3DGenerator(BaseGenerator):
             return {"ok": False, "machine_code": "mv_calibration_unsupported_platform",
                     "reason": support["reason"]}, None
         try:
-            validate_da3_runtime(Path(__file__).resolve().parent)
+            validate_da3_runtime(da3_runtime_module_root(__file__, package_module=False))
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
             return {"ok": False, "machine_code": "mv_calibration_runtime_unavailable",
                     "reason": "Automatic MV camera calibration runtime is unavailable. Use extension Repair "

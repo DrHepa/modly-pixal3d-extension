@@ -336,12 +336,25 @@ def _da3_runtime_probe_code() -> str:
     )
 
 
-def validate_da3_runtime(root: Path = ROOT) -> dict:
+def da3_runtime_module_root(source_file: str | Path, *, package_module: bool) -> Path:
+    """Preserve lexical paths for the Windows opt-in, not ordinary runtimes."""
+    if sys.platform == "win32":
+        from .windows_scene_runtime import da3_candidate_enabled, da3_candidate_module_root
+        if da3_candidate_enabled():
+            return da3_candidate_module_root(source_file, package_module=package_module)
+    source = Path(source_file).resolve()
+    return source.parent.parent if package_module else source.parent
+
+
+def validate_da3_runtime(root: Path | None = None) -> dict:
     """Validate only the DA3 capability used by ordered Pixal3D MV images."""
     if sys.platform == "win32":
-        from .windows_scene_runtime import validate
-        return validate(Path(root).resolve())
-    root = Path(root).resolve()
+        from .windows_scene_runtime import da3_candidate_enabled, da3_candidate_module_root, validate, validate_da3_candidate
+        if da3_candidate_enabled():
+            lexical_root = da3_candidate_module_root(__file__, package_module=True) if root is None else Path(root)
+            return validate_da3_candidate(lexical_root)
+        return validate(Path(ROOT if root is None else root).resolve())
+    root = Path(ROOT if root is None else root).resolve()
     support = da3_capability()
     if not support["supported"]:
         raise RuntimeError(support["reason"])

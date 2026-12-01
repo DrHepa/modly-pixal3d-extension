@@ -772,6 +772,7 @@ def run_setup(argv: list[str] | None = None) -> dict[str, Any]:
     parser.add_argument("--prepare", action="store_true")
     parser.add_argument("--repair-worldsculpt", action="store_true", help="Offline repair of the separate validated WorldSculpt environment; does not alter the primary venv.")
     parser.add_argument("--repair-scene-prep", action="store_true", help="Repair the isolated Python 3.12 SAM3 + DA3 environment; model weights remain managed by Modly.")
+    parser.add_argument("--repair-da3-candidate", action="store_true", help="Provision and probe the opt-in Windows DA3 Auto candidate without model weights.")
     parser.add_argument("--skip-scene-prep", action="store_true", help="Skip provisioning the optional scene-preparation environment during general setup.")
     parser.add_argument("--skip-install", action="store_true")
     parser.add_argument("--readiness", action="store_true")
@@ -813,6 +814,15 @@ def run_setup(argv: list[str] | None = None) -> dict[str, Any]:
         setup_inputs = {"ext_dir": unknown_args[0]}
         if len(unknown_args) >= 3:
             setup_inputs.update({"gpu_sm": unknown_args[1], "cuda_version": unknown_args[2]})
+    if args.repair_da3_candidate:
+        # The generic layout resolver follows links. Check the original path
+        # first so an explicit candidate cannot write through an aliased root.
+        from pixal3d_extension.windows_scene_runtime import da3_candidate_extension_root
+        try:
+            da3_candidate_extension_root(args.workspace_root)
+        except (OSError, ValueError, RuntimeError) as exc:
+            return {"status": "failed", "failure_code": "da3_candidate_unsafe_root", "reason": str(exc),
+                    "installs_started": False, "downloads_started": False}
     layout = resolve_modly_layout(args.workspace_root, ext_dir=setup_inputs.get("ext_dir"))
     workspace_root = layout.ext_dir
     prepare_requested = args.prepare or bool(raw_payload) or legacy_repair
@@ -844,6 +854,27 @@ def run_setup(argv: list[str] | None = None) -> dict[str, Any]:
         "runtime_dependencies": list(UNLOCALIZED_RUNTIME_DEPENDENCIES),
         "runtime_evidence": runtime_evidence,
     }
+
+    if args.repair_da3_candidate:
+        if (prepare_requested or args.repair_scene_prep or args.repair_worldsculpt or args.download_models
+                or args.bootstrap_auxiliary_assets or args.patch_pipeline or args.restore_pipeline
+                or args.readiness or args.download_plan or args.skip_scene_prep):
+            return {**result, "status": "failed", "failure_code": "da3_candidate_conflicting_options",
+                    "reason": "Run --repair-da3-candidate as a separate command."}
+        if args.skip_install or args.offline:
+            return {**result, "status": "skipped",
+                    "reason": "DA3 candidate provisioning disabled by --skip-install or --offline."}
+        from pixal3d_extension.windows_scene_runtime import provision_da3_candidate
+        try:
+            candidate = provision_da3_candidate(Path(args.workspace_root))
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+            return {**result, "status": "failed", "failure_code": "da3_candidate_failed",
+                    "reason": str(exc), "installs_started": None, "downloads_started": None}
+        # Fresh provisioning can materialize HTTPS-pinned runtime packages;
+        # artifact helpers do not report whether each verified byte was local.
+        return {**result, "status": "prepared", "da3_candidate": candidate,
+                "installs_started": candidate.get("status") == "installed",
+                "downloads_started": False if candidate.get("status") == "already-installed" else None}
 
     if prepare_requested and ("cuda_version" in setup_inputs or "gpu_sm" in setup_inputs):
         try:

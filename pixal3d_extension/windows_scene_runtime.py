@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import platform
 import re
 import shutil
 import stat
@@ -24,6 +25,123 @@ LOCK_NAME = "scene-prep-windows.lock.json"
 RUNTIME_NAME = "python-scene-prep312"
 EXPECTED = {"python": [3, 12], "torch": "2.7.1+cu128", "torchvision": "0.22.1+cu128", "cuda": "12.8", "triton-windows": "3.3.1.post21"}
 PTXAS_MEMBER = "triton/backends/nvidia/bin/ptxas.exe"
+DA3_CANDIDATE_OPT_IN = "MODLY_PIXAL3D_WINDOWS_DA3_CANDIDATE"
+DA3_CANDIDATE_CAPABILITIES = ((8, 6), (8, 9))
+DA3_CANDIDATE_DIR = ".da3-candidate"
+DA3_CANDIDATE_READY = ".ready.json"
+DA3_CANDIDATE_PYTHON_FLAGS = ("-E", "-s", "-B", "-P", "-X", "utf8")
+
+
+def da3_candidate_enabled() -> bool:
+    return sys.platform == "win32" and os.environ.get(DA3_CANDIDATE_OPT_IN) == "1"
+
+
+def _candidate_primary(root: Path) -> tuple[tuple[int, int], int]:
+    """Observe the real primary ABI, CUDA device and driver, not host hints."""
+    if not da3_candidate_enabled() or platform.machine().lower() not in {"amd64", "x86_64"}:
+        raise RuntimeError(f"The Windows x64 DA3 candidate requires {DA3_CANDIDATE_OPT_IN}=1")
+    primary = _candidate_regular(root / "venv/Scripts/python.exe")
+    code = """import ctypes,json,sys,torch
+driver=ctypes.WinDLL('nvcuda.dll',winmode=0x800)
+version=ctypes.c_int()
+if driver.cuInit(0)!=0 or driver.cuDriverGetVersion(ctypes.byref(version))!=0:
+ raise RuntimeError('Cannot query NVIDIA driver CUDA capability')
+print(json.dumps({'python':list(sys.version_info[:2]),'prefix':sys.prefix,
+ 'torch':torch.__version__,'torch_file':torch.__file__,'cuda':torch.version.cuda,
+ 'sm':list(torch.cuda.get_device_capability(0)) if torch.cuda.is_available() else [],
+ 'driver_cuda':version.value}))
+"""
+    evidence = _candidate_json(primary, root, None, code, timeout=90)
+    site = (root / "venv/Lib/site-packages").resolve()
+    if (evidence.get("python") not in ([3, 11], [3, 12]) or
+            Path(evidence.get("prefix", "")).resolve() != (root / "venv").resolve() or
+            not Path(evidence.get("torch_file", "")).resolve().is_relative_to(site) or
+            evidence.get("torch") != "2.6.0+cu124" or evidence.get("cuda") != "12.4"):
+        raise RuntimeError("The DA3 candidate requires the isolated stable Windows primary CP311/CP312 torch 2.6.0+cu124")
+    sm = tuple(evidence.get("sm", ()))
+    if sm not in DA3_CANDIDATE_CAPABILITIES:
+        raise RuntimeError("The DA3 candidate requires an observed SM86 or SM89 CUDA device")
+    driver_cuda = evidence.get("driver_cuda")
+    if type(driver_cuda) is not int or driver_cuda < 12080:
+        raise RuntimeError("The DA3 candidate requires a driver reporting CUDA 12.8 capability or newer")
+    return sm, driver_cuda
+
+
+# The pinned DA3 wheel is a namespace package (there is no top-level
+# __init__.py). Bind its checked private package path before adding our source
+# root so an unrelated file in either cwd or the checkout cannot shadow it.
+_DA3_CANDIDATE_BOOTSTRAP = '''
+import importlib.machinery
+import importlib.util
+import sys
+from pathlib import Path
+
+source_root, site = (Path(arg).resolve(strict=True) for arg in sys.argv[1:3])
+if (not sys.flags.safe_path or site != (Path(sys.prefix) / 'Lib/site-packages').resolve(strict=True)
+        or site not in {Path(value).resolve() for value in sys.path if value}):
+ raise RuntimeError('DA3 candidate import path is not private')
+package_name = 'depth_anything_3'
+api_name = package_name + '.api'
+package_dir = site / package_name
+api_path = package_dir / 'api.py'
+if any(name in sys.modules for name in (package_name, api_name, 'pixal3d_extension')):
+ raise RuntimeError('DA3 candidate modules were already loaded before provenance verification')
+namespace = importlib.util.find_spec(package_name)
+api_spec = importlib.machinery.PathFinder.find_spec(api_name, [str(package_dir)])
+if (namespace is None or namespace.origin is not None
+        or list(namespace.submodule_search_locations or ()) != [str(package_dir)]
+        or api_spec is None or api_spec.origin is None
+        or Path(api_spec.origin).resolve(strict=True) != api_path):
+ raise RuntimeError('Pinned DA3 API does not resolve inside the private candidate site')
+module = importlib.util.module_from_spec(namespace)
+module.__path__ = [str(package_dir)]
+namespace.submodule_search_locations = module.__path__
+sys.modules[package_name] = module
+
+wrapper = source_root / 'pixal3d_extension/__init__.py'
+wrapper_spec = importlib.util.spec_from_file_location(
+ 'pixal3d_extension', wrapper, submodule_search_locations=[str(wrapper.parent)],
+)
+if wrapper_spec is None or wrapper_spec.loader is None:
+ raise RuntimeError('Cannot load the checked Pixal3D wrapper from the extension source')
+sys.path.append(str(source_root))
+wrapper_module = importlib.util.module_from_spec(wrapper_spec)
+sys.modules['pixal3d_extension'] = wrapper_module
+wrapper_spec.loader.exec_module(wrapper_module)
+from pixal3d_extension.da3_official_adapter import load_depth_anything3
+
+DepthAnything3 = load_depth_anything3()
+if (getattr(DepthAnything3, '__module__', None) != api_name
+        or Path(getattr(sys.modules.get(api_name), '__file__', '')).resolve(strict=True) != api_path):
+ raise RuntimeError('Loaded DA3 class does not originate from the pinned candidate API')
+'''
+_DA3_CANDIDATE_WORKER = _DA3_CANDIDATE_BOOTSTRAP + '''
+from pixal3d_extension.multiview_camera_worker import main
+sys.argv = ['pixal3d_extension.multiview_camera_worker', sys.argv[3]]
+main()
+'''
+
+
+def _da3_candidate_probe_code(sm: tuple[int, int], *, require_gpu: bool) -> str:
+    code = """import json,torch
+from pixal3d_extension.da3_official_adapter import load_depth_anything3
+if not callable(load_depth_anything3()):
+ raise RuntimeError('DA3 inference class is not callable')
+info={'da3_import':'PASS','gpu_kernels':'NOT_RUN'}
+"""
+    if require_gpu:
+        code += f"""device=torch.device('cuda:0')
+if not torch.cuda.is_available() or torch.cuda.get_device_capability(device)!={sm!r}:
+ raise RuntimeError('DA3 candidate private device differs from primary GPU')
+for dtype in (torch.float16,torch.bfloat16):
+ q=torch.ones((1,2,32,64),device=device,dtype=dtype)
+ out=torch.nn.functional.scaled_dot_product_attention(q,q,q)
+ torch.cuda.synchronize(device)
+ if not torch.allclose(out,q):
+  raise RuntimeError('DA3 candidate SDPA probe returned an invalid result')
+info.update(gpu_kernels='SDPA_PASS',gpu_sm={list(sm)!r})
+"""
+    return code + "print(json.dumps(info,sort_keys=True))\n"
 
 
 def _reject_alias(path: Path) -> None:
@@ -128,9 +246,17 @@ def _probe_python(root: Path, item: dict) -> Path:
     return python
 
 
-def _promote_python(staging: Path, root: Path, item: dict) -> Path:
+def _promote_python(staging: Path, root: Path, item: dict, *, create_only: bool = False) -> Path:
     target = root / RUNTIME_NAME
     _owned_runtime(staging, root, item)
+    if create_only:
+        _reject_alias(target)
+        if target.exists():
+            raise RuntimeError("Candidate portable Python path already exists; preserved without mutation")
+        # This path is Windows-only: rename, unlike replace, cannot overwrite
+        # an existing target. Neither existing bytes nor a backup are removed.
+        staging.rename(target)
+        return _probe_python(root, item)
     backup = None
     if target.exists():
         _owned_runtime(target, root, item, legacy=True)
@@ -164,11 +290,13 @@ def _promote_python(staging: Path, root: Path, item: dict) -> Path:
     return python
 
 
-def ensure_python(root: Path) -> Path:
+def ensure_python(root: Path, *, create_only: bool = False) -> Path:
     root = root.resolve(strict=True)
     item = load_lock(root)["python_runtime"]
     target = root / RUNTIME_NAME
     _reject_alias(target)
+    if create_only and target.exists():
+        raise RuntimeError("Candidate portable Python path already exists; preserved without mutation")
     if not _runtime_valid(root, item):
         archive = artifact(root, item)
         with tempfile.TemporaryDirectory(prefix=".python-scene-prep-", dir=root) as temporary:
@@ -193,6 +321,8 @@ def ensure_python(root: Path) -> Path:
                 if not path.is_file() or _sha(path) != expected:
                     raise RuntimeError(f"Official CPython runtime member checksum mismatch: {member}")
             (staging / RUNTIME_OWNER_MARKER).write_text(json.dumps(_runtime_owner(item), sort_keys=True) + "\n", encoding="utf-8")
+            if create_only:
+                return _promote_python(staging, root, item, create_only=True)
             return _promote_python(staging, root, item)
     return _probe_python(root, item)
 
@@ -252,6 +382,14 @@ def source_metadata(root: Path) -> dict:
     """Verify installed source bytes against immutable wheels, not invented VCS URLs."""
     wheels = source_wheels(root)
     python = root / "venv-scene-prep/Scripts/python.exe"
+
+    def probe(code):
+        return json.loads(_run([str(python), "-c", code, *map(str, wheels)], root, managed_compiler=True).stdout)
+
+    return _verify_source_metadata(probe)
+
+
+def _verify_source_metadata(probe, *, da3_only: bool = False) -> dict:
     code = '''import hashlib,importlib.metadata as md,json,sys,zipfile
 from pathlib import Path
 site=Path(sys.prefix)/'Lib/site-packages'
@@ -272,12 +410,13 @@ for path in sys.argv[1:]:
   result[fields['Name']]={'release_wheel':True,'wheel_sha256':hashlib.sha256(Path(path).read_bytes()).hexdigest(),'provenance':provenance}
 print(json.dumps(result,sort_keys=True))
 '''
-    result = _run([str(python), "-c", code, *map(str, wheels)], root, managed_compiler=True)
-    metadata = json.loads(result.stdout)
+    metadata = probe(code)
     from .scene_prepare_lane import SOURCE_DISTRIBUTIONS, _normalize_repository_url
-    if set(metadata) != set(SOURCE_DISTRIBUTIONS):
+    expected = ({"depth-anything-3": SOURCE_DISTRIBUTIONS["depth-anything-3"]}
+                if da3_only else SOURCE_DISTRIBUTIONS)
+    if set(metadata) != set(expected):
         raise RuntimeError("Scene Prep source wheel distribution set mismatch")
-    for name, (repository, revision) in SOURCE_DISTRIBUTIONS.items():
+    for name, (repository, revision) in expected.items():
         source = metadata[name].get("provenance", {}).get("source", {})
         if source.get("commit_id") != revision or _normalize_repository_url(source.get("repository")) != _normalize_repository_url(repository):
             raise RuntimeError("Scene Prep release-wheel upstream provenance mismatch: " + name)
@@ -384,6 +523,239 @@ info['native']=run_native_probe()
     return code + "print(json.dumps(info,sort_keys=True))\n"
 
 
+def _candidate_lexical_path(path: str | Path) -> Path:
+    raw = Path(path).expanduser()
+    if ".." in raw.parts or (raw.anchor and not raw.is_absolute()):
+        raise RuntimeError("Candidate path must not use traversal or a drive-relative path")
+    return raw if raw.is_absolute() else Path.cwd() / raw
+
+
+def da3_candidate_extension_root(path: str | Path) -> Path:
+    """Check lexical custody before resolving an explicit candidate root."""
+    raw = _candidate_lexical_path(path)
+    _reject_alias(raw)
+    root = raw.resolve(strict=True)
+    if not root.is_dir():
+        raise RuntimeError("Candidate extension root is not a directory")
+    return root
+
+
+def da3_candidate_module_root(source_file: str | Path, *, package_module: bool) -> Path:
+    """Reject aliases in the module and its ancestors before deriving a root."""
+    source = _candidate_regular(_candidate_lexical_path(source_file))
+    root = source.parent.parent if package_module else source.parent
+    return da3_candidate_extension_root(root)
+
+
+def _candidate_environment(cache: Path | None, *, pip: bool = False) -> dict[str, str]:
+    env = {
+        key: value for key, value in os.environ.items()
+        if not key.upper().startswith(("PIP_", "PYTHON", "TRITON_", "HF_"))
+        and key.upper() not in {"HUGGING_FACE_HUB_TOKEN", "HUGGINGFACE_TOKEN", "VIRTUAL_ENV"}
+    }
+    env.update(HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1", HF_HUB_DISABLE_IMPLICIT_TOKEN="1")
+    if cache is not None:
+        _reject_alias(cache)
+        if not cache.is_dir():
+            raise RuntimeError("DA3 candidate cache is missing or unsafe")
+        env.update(HF_HOME=str(cache), HUGGINGFACE_HUB_CACHE=str(cache / "hub"),
+                   HF_HUB_CACHE=str(cache / "hub"), TORCH_HOME=str(cache / "torch"),
+                   TRITON_CACHE_DIR=str(cache / "triton"), CUDA_CACHE_PATH=str(cache / "cuda"),
+                   TORCH_EXTENSIONS_DIR=str(cache / "torch-extensions"),
+                   TORCHINDUCTOR_CACHE_DIR=str(cache / "torch-inductor"), XDG_CACHE_HOME=str(cache),
+                   TEMP=str(cache), TMP=str(cache), TMPDIR=str(cache))
+    if pip:
+        env["PIP_CONFIG_FILE"] = os.devnull
+    return env
+
+
+def _run_candidate(
+    python: Path, root: Path, cache: Path | None, args: list[str], *,
+    pip: bool = False, compiler_env: dict[str, str] | None = None, timeout: int = 180,
+) -> subprocess.CompletedProcess:
+    env = _candidate_environment(cache, pip=pip) if compiler_env is None else compiler_env
+    flags = ["-I", "-B", "-X", "utf8"] if pip else DA3_CANDIDATE_PYTHON_FLAGS
+    result = subprocess.run([str(python), *flags, *args], cwd=root, env=env,
+                            capture_output=True, encoding="utf-8", errors="replace", timeout=timeout)
+    if result.returncode:
+        raise RuntimeError("Windows DA3 candidate probe or provisioning failed: " +
+                           result.stdout[-2000:] + result.stderr[-2000:])
+    return result
+
+
+def _candidate_json(python: Path, root: Path, cache: Path | None, code: str, *args: str, **kwargs) -> dict:
+    result = _run_candidate(python, root, cache, ["-c", code, *args], **kwargs)
+    payload = json.loads(result.stdout.strip().rsplit("\n", 1)[-1])
+    if not isinstance(payload, dict):
+        raise RuntimeError("Invalid Windows DA3 candidate probe response")
+    return payload
+
+
+def _candidate_profile(root: Path) -> Path:
+    profile = root / DA3_CANDIDATE_DIR
+    _reject_alias(profile)
+    return profile
+
+
+def _candidate_regular(path: Path) -> Path:
+    _reject_alias(path)
+    if not stat.S_ISREG(path.lstat().st_mode):
+        raise RuntimeError(f"DA3 candidate path must be a regular file: {path.name}")
+    return path
+
+
+def _reject_candidate_tree(root: Path) -> None:
+    _reject_alias(root)
+    if not root.is_dir():
+        raise RuntimeError("DA3 candidate profile path is missing or unsafe")
+
+    def fail(error: OSError) -> None:
+        raise error
+
+    for directory, directories, files in os.walk(root, followlinks=False, onerror=fail):
+        for name in (*directories, *files):
+            entry = Path(directory) / name
+            metadata = entry.lstat()
+            reparse = getattr(metadata, "st_file_attributes", 0) & getattr(
+                stat, "FILE_ATTRIBUTE_REPARSE_POINT", 1024
+            )
+            if reparse or not (stat.S_ISDIR(metadata.st_mode) or stat.S_ISREG(metadata.st_mode)):
+                raise RuntimeError(f"DA3 candidate profile contains an unsafe entry: {entry.name}")
+
+
+def _local_candidate_artifact(profile: Path, item: dict) -> Path:
+    name, digest = item["file"], item["sha256"]
+    if re.fullmatch(r"[A-Za-z0-9._+-]+", name) is None or name in {".", ".."}:
+        raise RuntimeError("Invalid DA3 candidate artifact name")
+    for folder in ("wheels/scene-prep", ".runtime-cache/scene-prep"):
+        path = profile / folder / name
+        try:
+            if _sha(_candidate_regular(path)) == digest:
+                return path
+        except FileNotFoundError:
+            continue
+    raise RuntimeError(f"Pinned local DA3 candidate artifact missing or modified: {name}; "
+                       "Auto does not download candidate dependencies")
+
+
+def _candidate_prefix(profile: Path) -> tuple[Path, Path]:
+    """Accept only the new profile's CP312 venv and its one installation scheme."""
+    venv = profile / "venv-scene-prep"
+    base = profile / RUNTIME_NAME
+    python = _candidate_regular(venv / "Scripts/python.exe")
+    site = venv / "Lib/site-packages"
+    for path in (venv, base, site, venv / "Scripts", venv / "Include"):
+        _reject_alias(path)
+    cfg = _candidate_regular(venv / "pyvenv.cfg")
+    fields = dict(tuple(part.strip() for part in line.split("=", 1)) for line in
+                  cfg.read_text(encoding="utf-8").splitlines() if "=" in line)
+    if fields.get("include-system-site-packages", "").lower() != "false" or Path(fields.get("home", "")) != base:
+        raise RuntimeError("DA3 candidate pyvenv.cfg points outside the isolated profile")
+
+    code = """import json,sys,sysconfig
+paths=sysconfig.get_paths()
+print(json.dumps({'python':list(sys.version_info[:2]),'executable':sys.executable,
+ 'prefix':sys.prefix,'base_prefix':sys.base_prefix,
+ 'paths':{key:paths[key] for key in ('purelib','platlib','scripts','data')}}))"""
+    info = _candidate_json(python, profile, profile / "cache", code, pip=True, timeout=45)
+    expected = {"purelib": site, "platlib": site, "scripts": venv / "Scripts", "data": venv}
+    paths = info.get("paths")
+    if (info.get("python") != [3, 12] or Path(info.get("executable", "")) != python
+            or Path(info.get("prefix", "")) != venv or Path(info.get("base_prefix", "")) != base
+            or not isinstance(paths, dict) or set(paths) != set(expected)
+            or any(Path(paths[key]) != path for key, path in expected.items())):
+        raise RuntimeError("DA3 candidate pip installation paths escape the isolated profile")
+    return python, site
+
+
+def _candidate_ready_marker(root: Path) -> dict:
+    lock = _candidate_regular(root / LOCK_NAME)
+    return {"schema": "modly.windows-da3-candidate.v1", "lock_sha256": _sha(lock)}
+
+
+def _candidate_source_items(lock: dict) -> list[dict]:
+    """Use only the pinned DA3 source wheel from the shared dependency lock."""
+    items = [item for item in lock["source_wheels"] if item["name"] == "depth-anything-3"]
+    if len(items) != 1:
+        raise RuntimeError("DA3 candidate requires exactly one locked DA3 source wheel")
+    return items
+
+
+def _validate_da3_candidate(root: Path, profile: Path, primary: tuple[tuple[int, int], int]) -> dict:
+    sm, driver_cuda = primary
+    _reject_candidate_tree(profile)
+    lock = load_lock(root)
+    if not _runtime_valid(profile, lock["python_runtime"]):
+        raise RuntimeError("DA3 candidate portable CPython is missing or modified")
+    if _sha(_candidate_regular(profile / LOCK_NAME)) != _sha(_candidate_regular(root / LOCK_NAME)):
+        raise RuntimeError("DA3 candidate lock differs from the extension lock")
+    wheels = [_local_candidate_artifact(profile, item) for item in _candidate_source_items(lock)]
+    python, site = _candidate_prefix(profile)
+    cache = profile / "cache"
+    env = managed_ptxas_environment(profile, _candidate_environment(cache))
+    sources = _verify_source_metadata(lambda code: _candidate_json(
+        python, root, cache, code, *map(str, wheels), compiler_env=env,
+    ), da3_only=True)
+    stack_code = """import importlib.metadata as md,json,sys,torch,torchvision,triton
+print(json.dumps({'python':list(sys.version_info[:2]),'torch':torch.__version__,
+ 'torchvision':torchvision.__version__,'cuda':torch.version.cuda,
+ 'triton-windows':md.version('triton-windows'),'torch_file':torch.__file__}))"""
+    observed = _candidate_json(python, root, cache, stack_code, compiler_env=env)
+    torch_file = _candidate_regular(Path(observed.get("torch_file", "")))
+    if not torch_file.resolve(strict=True).is_relative_to(site) or any(
+        observed.get(name) != value for name, value in EXPECTED.items()
+    ):
+        raise RuntimeError("DA3 candidate locked Python/torch/CUDA/Triton stack drift")
+    pins = {item["name"]: item["version"] for item in lock["dependencies"]}
+    versions_code = "import importlib.metadata as md,json; print(json.dumps({name:md.version(name) for name in " + repr(list(pins)) + "}))"
+    if _candidate_json(python, root, cache, versions_code, compiler_env=env) != pins:
+        raise RuntimeError("DA3 candidate locked dependency versions drifted")
+    _run_candidate(python, profile, cache, ["-m", "pip", "--isolated", "--disable-pip-version-check", "check"], pip=True)
+    for wrapper in ("__init__.py", "da3_official_adapter.py"):
+        _candidate_regular(root / "pixal3d_extension" / wrapper)
+    evidence = _candidate_json(
+        python, root, cache, _DA3_CANDIDATE_BOOTSTRAP + _da3_candidate_probe_code(sm, require_gpu=True),
+        str(root), str(site), compiler_env=env,
+    )
+    if evidence != {"da3_import": "PASS", "gpu_kernels": "SDPA_PASS", "gpu_sm": list(sm)}:
+        raise RuntimeError("DA3 candidate probe receipt is invalid")
+    return {"status": "experimental-da3-probe-passed", "candidate_python": str(python),
+            "driver_cuda": driver_cuda, "sources": sources, **observed, **evidence, "inference": "NOT_RUN"}
+
+
+def validate_da3_candidate(root: Path) -> dict:
+    root = da3_candidate_extension_root(root)
+    profile = _candidate_profile(root)
+    try:
+        marker = _candidate_regular(profile / DA3_CANDIDATE_READY)
+    except FileNotFoundError as exc:
+        raise RuntimeError("DA3 candidate is not prepared; no shared Scene Prep fallback") from exc
+    if json.loads(marker.read_text(encoding="utf-8")) != _candidate_ready_marker(root):
+        raise RuntimeError("DA3 candidate provenance marker does not match the current lock")
+    return _validate_da3_candidate(root, profile, _candidate_primary(root))
+
+
+def da3_candidate_worker_environment(root: Path, python: Path, cache: Path) -> dict[str, str]:
+    root = da3_candidate_extension_root(root)
+    profile = _candidate_profile(root)
+    expected = _candidate_regular(profile / "venv-scene-prep/Scripts/python.exe")
+    if python != expected:
+        raise RuntimeError("DA3 worker interpreter does not match the validated candidate")
+    _reject_alias(cache)
+    cache.mkdir(mode=0o700)
+    return managed_ptxas_environment(profile, _candidate_environment(cache))
+
+
+def da3_candidate_worker_command(root: Path, python: Path, job: Path) -> list[str]:
+    root = da3_candidate_extension_root(root)
+    for wrapper in ("__init__.py", "da3_official_adapter.py", "multiview_camera_worker.py"):
+        _candidate_regular(root / "pixal3d_extension" / wrapper)
+    site = python.parent.parent / "Lib/site-packages"
+    _reject_alias(site)
+    return [str(python), *DA3_CANDIDATE_PYTHON_FLAGS, "-c", _DA3_CANDIDATE_WORKER,
+            str(root), str(site), str(job)]
+
+
 def validate(root: Path, *, require_gpu: bool = True) -> dict:
     lock = load_lock(root)
     from .scene_prepare_lane import _interpreter_custody
@@ -448,3 +820,64 @@ def provision(root: Path) -> dict:
         _run([str(interpreter), "-m", "pip", "install", "--no-index", "--no-deps", "--force-reinstall", *map(str, wheels)], root, timeout=1800)
         ready = validate(root, require_gpu=False)
     return {"status": "already-installed" if was_installed else "installed", "venv": str(target), "runtime": ready, "runtime_prepared": False, "weights": "NOT_DOWNLOADED", "inference": "NOT_RUN"}
+
+
+def provision_da3_candidate(root: Path) -> dict:
+    """Explicit, weights-free creation; never repair or delete an existing profile."""
+    root = da3_candidate_extension_root(root)
+    primary = _candidate_primary(root)
+    provenance = _candidate_ready_marker(root)
+    lock = load_lock(root)
+    sources = _candidate_source_items(lock)
+    profile = _candidate_profile(root)
+    try:
+        profile.mkdir(mode=0o700)
+    except FileExistsError:
+        # Even a failed validation must leave existing files intact.
+        runtime = validate_da3_candidate(root)
+        return {"status": "already-installed", "runtime": runtime,
+                "candidate_probe_passed": True, "weights": "NOT_DOWNLOADED"}
+
+    vendored = profile / "wheels/scene-prep"
+    vendored.mkdir(parents=True)
+    # Copy only verified bundled artifacts. Existing shared caches and all
+    # primary/SAM3 environments remain untouched.
+    items = [lock["python_runtime"], *lock["dependencies"], *sources]
+    for item in items:
+        name = item["file"]
+        if re.fullmatch(r"[A-Za-z0-9._+-]+", name) is None or name in {".", ".."}:
+            raise RuntimeError("Invalid DA3 candidate artifact name")
+        try:
+            source = _candidate_regular(root / "wheels/scene-prep" / name)
+        except FileNotFoundError:
+            continue
+        if _sha(source) != item["sha256"]:
+            raise RuntimeError(f"Bundled DA3 candidate artifact checksum mismatch: {name}")
+        with source.open("rb") as src, (vendored / name).open("xb") as dst:
+            shutil.copyfileobj(src, dst)
+
+    with (profile / LOCK_NAME).open("xb") as output:
+        output.write(_candidate_regular(root / LOCK_NAME).read_bytes())
+    if _sha(profile / LOCK_NAME) != provenance["lock_sha256"]:
+        raise RuntimeError("DA3 candidate lock changed during preparation")
+    portable = ensure_python(profile, create_only=True)
+    venv = profile / "venv-scene-prep"
+    cache = profile / "cache"
+    _reject_alias(cache)
+    cache.mkdir(mode=0o700)
+    _reject_alias(venv)
+    if venv.exists():
+        raise RuntimeError("Candidate venv path already exists; preserved without mutation")
+    _run_candidate(portable, profile, cache, ["-m", "venv", "--copies", str(venv)], pip=True)
+    _reject_candidate_tree(venv)
+    interpreter, _ = _candidate_prefix(profile)
+    wheels = [artifact(profile, item) for item in lock["dependencies"] + sources]
+    _run_candidate(interpreter, profile, cache, [
+        "-m", "pip", "--isolated", "--disable-pip-version-check", "install",
+        "--no-index", "--no-deps", "--no-cache-dir", "--no-user", *map(str, wheels),
+    ], pip=True, timeout=1800)
+    runtime = _validate_da3_candidate(root, profile, primary)
+    with (profile / DA3_CANDIDATE_READY).open("x", encoding="utf-8") as marker:
+        json.dump(provenance, marker, sort_keys=True)
+    return {"status": "installed", "runtime": runtime, "candidate_probe_passed": True,
+            "weights": "NOT_DOWNLOADED"}
