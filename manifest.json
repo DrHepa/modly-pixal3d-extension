@@ -3,7 +3,7 @@
   "kind": "model",
   "type": "model",
   "name": "Pixal3D",
-  "version": "0.7.6",
+  "version": "0.7.7",
   "source": "https://github.com/DrHepa/modly-pixal3d-extension",
   "author": "DrHepa",
   "description": "Pixal3D single-image, multi-image, and WorldSculpt workflows with scene preparation using official SAM3 and DA3.",
@@ -640,12 +640,28 @@
       "status": "prepared"
     },
     {
-      "platform": "amd-rocm",
-      "status": "unsupported"
+      "platform": "macos-aarch64-cp311-mps",
+      "status": "experimental-source-build",
+      "nodes": ["generate", "generate-mv"],
+      "hardware_validation": "not-run"
     },
     {
-      "platform": "macos",
-      "status": "unsupported"
+      "platform": "macos-aarch64-cp312-mps",
+      "status": "experimental-source-build",
+      "nodes": ["generate", "generate-mv"],
+      "hardware_validation": "not-run"
+    },
+    {
+      "platform": "linux-x64-cp311-rocm",
+      "status": "experimental-source-build",
+      "nodes": ["generate", "generate-mv"],
+      "hardware_validation": "not-run"
+    },
+    {
+      "platform": "linux-x64-cp312-rocm",
+      "status": "experimental-source-build",
+      "nodes": ["generate", "generate-mv"],
+      "hardware_validation": "not-run"
     },
     {
       "platform": "cpu-only",

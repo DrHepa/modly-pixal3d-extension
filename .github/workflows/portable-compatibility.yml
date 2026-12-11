@@ -1,0 +1,52 @@
+name: Pixal3D portable compatibility
+
+on:
+  push:
+    branches: ['test/mps-rocm-sv-mv']
+  pull_request:
+    paths:
+      - 'pixal3d_extension/**'
+      - 'setup.py'
+      - 'modly_wheelhouse.py'
+      - 'generator.py'
+      - 'requirements/portable-*.txt'
+      - 'test/test_portable*'
+      - 'test/test_metal_backend.py'
+      - '.github/workflows/portable-compatibility.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  python-contracts:
+    name: Python ${{ matrix.python }} portable operations and contracts
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.11', '3.12']
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install CPU numerical test environment
+        run: |
+          python -m pip install torch==2.12.0 --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install numpy==1.26.4 Pillow==11.3.0 einops==0.8.1 packaging==25.0 trimesh==4.8.3 scipy==1.15.3
+      - name: Test NAF, MPS algorithms, backend setup and PBR contracts
+        run: |
+          python -m unittest discover -s test -p 'test_portable_natten.py' -v
+          python -m unittest discover -s test -p 'test_metal_backend.py' -v
+          python -m unittest discover -s test -p 'test_portable_setup.py' -v
+          python -m unittest discover -s test -p 'test_portable_runtime.py' -v
+      - name: Check existing CUDA selection and MV import ordering
+        run: |
+          python -m unittest discover -s test -p 'test_windows_cuda_lane.py' -v
+          python -m unittest discover -s test -p 'test_multiview_naf_import.py' -v
+          python -m unittest discover -s test -p 'test_single_view_naf.py' -v
+          python -m compileall -q generator.py setup.py modly_wheelhouse.py pixal3d_extension tools/validation/portable_runtime_probe.py
+      - name: Record scope of CI evidence
+        run: |
+          echo 'CPU numerical and installer-contract checks only. Native MPS/ROCm builds, GPU inference, and full SV/MV PBR outputs require target-hardware validation.' >> "$GITHUB_STEP_SUMMARY"

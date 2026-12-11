@@ -51,6 +51,14 @@ def capability() -> dict:
 
 
 def da3_capability() -> dict:
+    from .backend import backend_name
+
+    backend = backend_name()
+    if backend in {"mps", "rocm"}:
+        return {"supported": True, "status": "experimental", "channel": "experimental",
+                "platform": sys.platform, "architecture": platform.machine().lower(),
+                "reason": "DA3 Base camera estimation uses the prepared portable primary Python 3.11/3.12 environment.",
+                "backend": backend}
     machine = platform.machine().lower()
     supported = capability()["supported"]
     windows = sys.platform == "win32" and machine in {"amd64", "x86_64"}
@@ -74,6 +82,12 @@ def da3_capability() -> dict:
 
 def python_path(root: Path = ROOT) -> Path:
     return Path(root) / VENV_NAME / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
+
+
+def da3_python_path(root: Path = ROOT) -> Path:
+    from .backend import backend_name, primary_python
+
+    return primary_python(root) if backend_name(root) in {"mps", "rocm"} else python_path(root)
 
 
 def _python312() -> Path:
@@ -338,6 +352,12 @@ def _da3_runtime_probe_code() -> str:
 
 def validate_da3_runtime(root: Path = ROOT) -> dict:
     """Validate only the DA3 capability used by ordered Pixal3D MV images."""
+    from .backend import backend_name
+
+    if backend_name(Path(root)) in {"mps", "rocm"}:
+        from .portable_camera import validate_runtime as validate_portable_camera
+
+        return validate_portable_camera(Path(root))
     if sys.platform == "win32":
         from .windows_scene_runtime import validate
         return validate(Path(root).resolve())

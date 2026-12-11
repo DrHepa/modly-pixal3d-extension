@@ -486,6 +486,22 @@ def detect_runtime_lane(
     arch = {"x86_64": "x64", "amd64": "x64", "aarch64": "aarch64", "arm64": "aarch64"}.get(machine, machine)
     python_tag = python_tag or f"cp{sys.version_info.major}{sys.version_info.minor}"
 
+    # MPS deliberately uses Modly's CPU wheel flavor. accelerator is therefore
+    # authoritative; neither amd64 (the CPU ISA) nor a zero SM proves a GPU type.
+    accelerator = str(payload.get("accelerator") or "").lower()
+    flavor = str(payload.get("torch_flavor") or "").lower()
+    if not accelerator and flavor == "rocm":
+        accelerator = "rocm"
+    if not accelerator and os_name == "macos" and arch == "aarch64":
+        accelerator = "mps"
+    if accelerator in {"mps", "rocm"}:
+        return {"os": os_name, "arch": arch, "python_tag": python_tag,
+                "accelerator_lane": accelerator,
+                "gfx_target": str(payload.get("gfx_target") or ""),
+                "torch_index_url": str(payload.get("torch_index_url") or "")}
+    if accelerator and accelerator not in {"cuda", "nvidia"}:
+        raise WheelhouseError("unsupported_accelerator", f"Pixal3D does not provide a {accelerator} generation backend; choose CUDA, MPS or Linux ROCm.")
+
     cuda_value = payload.get("cuda_version")
     gpu_sm_value = payload.get("gpu_sm")
     if (cuda_value is None) != (gpu_sm_value is None):

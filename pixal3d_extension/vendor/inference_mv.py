@@ -125,9 +125,9 @@ def init_pipeline(model_path=MODEL_PATH, config_file=CONFIG_FILE, device="cuda",
         print("[Pipeline] Low-VRAM mode enabled.")
     else:
         pipeline.low_vram = False
-        pipeline.cuda()
+        pipeline.to(device)
         for attr in cond_attrs:
-            getattr(pipeline, attr).cuda()
+            getattr(pipeline, attr).to(device)
         print("[NAF] Pre-loading NAF upsampler model...")
         for attr in cond_attrs:
             m = getattr(pipeline, attr, None)
@@ -291,6 +291,7 @@ def run_inference(
     texture_size: int = 1024,
     progress_cb=None,
     cancel_event=None,
+    device: str = "cuda",
 ):
     if texture_size not in (1024, 2048):
         raise ValueError("texture_size must be 1024 or 2048")
@@ -302,7 +303,7 @@ def run_inference(
             progress_cb(percent, label)
 
     stage(12, "Loading multi-view models")
-    pipeline = init_pipeline(model_path, config_file, low_vram=low_vram)
+    pipeline = init_pipeline(model_path, config_file, device=device, low_vram=low_vram)
 
     stage(30, "Loading posed views")
     print(f"[Inference] Loading views from: {views_dir}")

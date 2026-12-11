@@ -96,6 +96,10 @@ def estimate_transforms(
 def run(job: dict) -> Path:
     import cv2
     from .scene_prepare_worker import _run_da3
+    from .backend import backend_name
+
+    if backend_name() in {"mps", "rocm"}:
+        from .portable_camera import run_da3 as _run_da3
 
     if not isinstance(job, dict) or job.get("schema") != "modly.pixal3d-mv-camera-job.v1":
         raise ValueError("Invalid Pixal3D MV camera job schema")

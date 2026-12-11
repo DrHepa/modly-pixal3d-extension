@@ -197,7 +197,7 @@ class Pixal3DGenerator(BaseGenerator):
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
             return {"ok": False, "machine_code": "mv_calibration_runtime_unavailable",
                     "reason": "Automatic MV camera calibration runtime is unavailable. Use extension Repair "
-                              "only for a supported Scene Prep lane; Repair does not enable unsupported GPUs. "
+                              "to restore the selected camera environment on a supported test or CUDA profile. "
                               f"{type(exc).__name__}: {exc}"}, exc
         return None, None
 
@@ -420,6 +420,15 @@ class Pixal3DGenerator(BaseGenerator):
     def readiness_status(self, params: dict | None = None) -> dict:
         if self._effective_node_id() == SCENE_NORMALIZE_NODE:
             return {"ok": True, "machine_code": "ready", "reason": "Annotated-scene normalization requires no model weights."}
+        from pixal3d_extension.backend import backend_name, portable_readiness_error
+
+        if self._effective_node_id() in {None, "generate", "generate-mv"}:
+            portable_error = portable_readiness_error()
+            if portable_error:
+                return {"ok": False, "machine_code": portable_error["code"], "reason": portable_error["message"]}
+        if self._effective_node_id() == "worldsculpt" and backend_name() in {"mps", "rocm"}:
+            return {"ok": False, "machine_code": "worldsculpt_unsupported_platform",
+                    "reason": "This experimental MPS/ROCm environment provisions Pixal3D single-image and multiview only."}
         if self._effective_node_id() in SCENE_PREP_NODES:
             from pixal3d_extension.scene_prepare import validate_scene_prepare_weights
             from pixal3d_extension.scene_prepare_lane import capability, validate_runtime
@@ -476,7 +485,7 @@ class Pixal3DGenerator(BaseGenerator):
                     "reason": "Download the Pixal3D MV group and provision NAF before generation." if missing else
                     "An exact-stack Pixal3D MV Python wheel is required; the published wheelhouse is single-view only." if not runtime_ready else
                     "MV core assets and Python module found; automatic calibration is checked only when selected. GPU inference remains unqualified.",
-                    "camera_mode": mode or "not-selected", "auto_calibration_requires": ["DA3 Base weights", "validated Scene Prep Python 3.12 runtime"],
+                    "camera_mode": mode or "not-selected", "auto_calibration_requires": ["DA3 Base weights", "prepared portable primary runtime" if backend_name() in {"mps", "rocm"} else "validated Scene Prep Python 3.12 runtime"],
                     "missing": missing}
             if status["ok"] and mode == "auto":
                 calibration, _cause = self._mv_calibration_status()
@@ -555,6 +564,10 @@ class Pixal3DGenerator(BaseGenerator):
 
     def unload(self) -> None:
         super().unload()
+        from pixal3d_extension.backend import backend_name, empty_cache
+
+        if backend_name() in {"mps", "rocm"}:
+            empty_cache("mps" if backend_name() == "mps" else "cuda")
 
     def _artifact_transport_path(self, kind: str, path: Any) -> Path:
         if not isinstance(path, (str, Path)):

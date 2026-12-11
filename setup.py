@@ -748,7 +748,7 @@ def _load_payload(raw_payload: str | None) -> dict[str, Any]:
         raise SetupPayloadError("JSON arrays, scalars, booleans, and null are not valid setup payloads.")
     if not payload:
         raise SetupPayloadError("The object is empty and does not contain Modly runtime evidence.")
-    return {key: payload[key] for key in {"ext_dir", "cuda_version", "gpu_sm"} if key in payload}
+    return {key: payload[key] for key in {"ext_dir", "python_exe", "cuda_version", "gpu_sm", "accelerator", "torch_flavor", "gfx_target", "torch_index_url", "platform", "arch"} if key in payload}
 
 
 def _coerce_payload_arg(explicit_payload: str | None, positional_payload: str | None, unknown_args: list[str]) -> str | None:
@@ -845,6 +845,26 @@ def run_setup(argv: list[str] | None = None) -> dict[str, Any]:
         "runtime_evidence": runtime_evidence,
     }
 
+    from pixal3d_extension.portable_setup import PortableSetupError, is_portable, prepare as prepare_portable, profile as portable_profile
+    if is_portable(runtime_evidence):
+        try:
+            selected_profile = portable_profile(runtime_evidence)
+        except PortableSetupError as exc:
+            return {**result, "status": "failed", "failure_code": exc.code, "message": str(exc)}
+        result["portable_profile"] = selected_profile
+        if args.repair_worldsculpt or args.repair_scene_prep:
+            return {**result, "status": "failed", "failure_code": "portable_node_out_of_scope", "message": "The MPS/ROCm test profiles provision single-image and multiview generation (including DA3 camera calibration). WorldSculpt and Scene Prep are not part of this test branch."}
+        if prepare_requested:
+            portable_result = prepare_portable(workspace_root, runtime_evidence, setup_inputs, skip_install=args.skip_install)
+            if portable_result.get("status") == "prepared":
+                try:
+                    created, skipped = _create_prepare_paths(layout)
+                    portable_result.update(created=created, skipped=skipped, setup_readiness=check_setup_readiness(workspace_root))
+                except (OSError, SetupPathConflict) as exc:
+                    (workspace_root / ".portable-runtime.json").unlink(missing_ok=True)
+                    portable_result.update(status="failed", failure_code=getattr(exc, "code", "setup_path_conflict"), message=str(exc))
+            return {**result, **portable_result}
+
     if prepare_requested and ("cuda_version" in setup_inputs or "gpu_sm" in setup_inputs):
         try:
             manifest = load_manifest(workspace_root / WHEELHOUSE_MANIFEST)
@@ -910,6 +930,9 @@ def run_setup(argv: list[str] | None = None) -> dict[str, Any]:
 
     if prepare_requested:
         try:
+            if not args.skip_install:
+                from pixal3d_extension.portable_setup import retire_portable_environment
+                retire_portable_environment(workspace_root)
             created, skipped = _create_prepare_paths(layout)
         except SetupPathConflict as exc:
             return {

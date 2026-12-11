@@ -6,6 +6,24 @@ objects in a scene with WorldSculpt—all inside Modly workflows.
 **Requires [Modly 0.4.3 or newer](https://github.com/lightningpixel/modly/releases/tag/v0.4.3).**
 Model weights are downloaded through Modly Models; they are not bundled here.
 
+## Experimental MPS / Linux AMD branch
+
+**This is the `test/mps-rocm-sv-mv` branch (extension version 0.7.7).** It adds
+source-built Apple Silicon MPS/Metal and Linux x64 ROCm environments for
+**Python 3.11 and 3.12**, for Image to 3D and Multi-Image to 3D. Both retain the
+original Pixal3D/NAF checkpoints, current MV pipeline and UV/PBR postprocessing.
+Automatic MV camera estimation uses the existing DA3 Base weights in the
+portable primary environment. Setup selects the backend from Modly's hardware
+payload; no separate model or weight download is introduced.
+
+Read **[the test installation and validation guide](docs/portable-compatibility.md)**
+before trying this branch. Native compilation needs the matching Metal or
+ROCm development toolchain. Setup runs real native-operation and small PBR
+export checks before reporting a prepared environment. These profiles remain
+**experimental: full Mac/AMD model generation has not been run by the branch
+author**. Existing NVIDIA installation lanes remain available. WorldSculpt and
+SAM3 scene preparation keep their existing CUDA platform scope.
+
 ## Install and get started
 
 1. Open **Models/Extensions → Install from GitHub** and enter:

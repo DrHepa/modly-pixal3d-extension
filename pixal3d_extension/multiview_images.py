@@ -17,7 +17,7 @@ from PIL import Image, UnidentifiedImageError
 
 from .scene_prepare import _run_worker, offline_environment, validate_da3_weights
 from .scene_prepare_contract import validate_workspace_output_parent
-from .scene_prepare_lane import python_path, validate_da3_runtime
+from .scene_prepare_lane import da3_python_path as python_path, validate_da3_runtime
 
 
 MAX_IMAGE_BYTES = 64 * 1024 * 1024

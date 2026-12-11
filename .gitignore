@@ -12,3 +12,9 @@ python-scene-prep312/
 
 .python-scene-prep312-backup-*/
 .python-scene-prep-*/
+
+.portable-build/
+.portable-runtime.json
+.portable-runtime.json.tmp
+venv.before-portable-*/
+venv.before-cuda-*/

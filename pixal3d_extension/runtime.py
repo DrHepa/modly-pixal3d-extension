@@ -22,6 +22,7 @@ from typing import Any, Callable
 from pixal3d_extension.assets import bootstrap_auxiliary_assets, normalize_auxiliary_source_mode, resolve_auxiliary_sources, requires_local_auxiliary
 from pixal3d_extension.paths import derive_modly_home, is_contained_path, require_contained_path
 from pixal3d_extension.pipeline_patch import patch_pipeline, validate_pipeline_patch
+from pixal3d_extension.backend import PORTABLE_RUNTIME_LANES, backend_name
 
 PIXAL3D_MODEL_SOURCE = "TencentARC/Pixal3D"
 PIXAL3D_TEXTURE_SIZE_ENV = "PIXAL3D_TEXTURE_SIZE"
@@ -36,7 +37,7 @@ SUPPORTED_RUNTIME_LANES = {
     "windows-x64-cp311-cuda124",
     "windows-x64-cp312-cuda124",
 }
-EXPERIMENTAL_BASE_RUNTIME_LANES = {"windows-x64-cp311-cuda128-blackwell"}
+EXPERIMENTAL_BASE_RUNTIME_LANES = {"windows-x64-cp311-cuda128-blackwell"} | set(PORTABLE_RUNTIME_LANES)
 SUPPORTED_RUNTIME_LANE = "linux-aarch64-cp312-cuda124"
 
 
@@ -65,6 +66,11 @@ def _prepare_runtime_compat() -> None:
     os.environ.setdefault("SPARSE_CONV_BACKEND", "flex_gemm")
     os.environ.setdefault("FLEX_GEMM_AUTOTUNER_VERBOSE", "0")
     import torch
+
+    if backend_name(torch_module=torch) in {"mps", "rocm"}:
+        from pixal3d_extension.backend import prepare_backend
+
+        prepare_backend()
 
     if not hasattr(torch.nn.Module, "all_tied_weights_keys"):
         torch.nn.Module.all_tied_weights_keys = {}
@@ -181,6 +187,12 @@ def _install_natten_fallback() -> None:
     `na2d(...)` call shape.
     """
 
+    selected_backend = backend_name()
+    if selected_backend in {"mps", "rocm"}:
+        from pixal3d_extension.portable_natten import install_portable_natten
+
+        install_portable_natten(selected_backend)
+        return
     if "natten" in sys.modules:
         return
 
@@ -954,7 +966,10 @@ def run_job(
                 _diagnostic_checkpoint("natten:done")
                 checkpoint = "import_inference"
                 _diagnostic_checkpoint("import_inference:start")
-                inference_module = importlib.import_module("inference")
+                portable = backend_name() in {"mps", "rocm"}
+                inference_module = importlib.import_module(
+                    "pixal3d_extension.vendor.inference_sv" if portable else "inference"
+                )
                 _patch_inference_auxiliary_sources(inference_module, auxiliary_source)
                 run_inference = inference_module.run_inference
                 _diagnostic_checkpoint("import_inference:done")
@@ -981,6 +996,8 @@ def run_job(
                 }
                 if _accepts_keyword(run_inference, "cancel_event"):
                     inference_kwargs["cancel_event"] = cancel_event
+                if portable:
+                    inference_kwargs["device"] = "mps" if backend_name() == "mps" else "cuda"
                 with _scoped_single_view_texture_export(
                     parsed_texture_size, inference_module
                 ), _scoped_single_view_naf_extractors(inference_module, auxiliary_source):
@@ -992,6 +1009,10 @@ def run_job(
             staged_glb = _resolve_glb(staging, result)
             if staged_glb is None:
                 raise RuntimeError("Pixal3D runtime did not produce a GLB output")
+            if pipeline_factory is None and backend_name() in {"mps", "rocm"}:
+                from pixal3d_extension.pbr_validation import inspect_glb_pbr
+
+                inspect_glb_pbr(staged_glb)
             glb_path = _publish_staged_glb(staged_glb, output_dir)
     except Exception as exc:  # pragma: no cover - contract retained for real runtime failures.
         _diagnostic_checkpoint(f"runtime_exception:{type(exc).__name__}")

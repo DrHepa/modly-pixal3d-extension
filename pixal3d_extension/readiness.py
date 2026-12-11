@@ -15,6 +15,7 @@ from pixal3d_extension.assets import (
 )
 from pixal3d_extension.paths import resolve_modly_layout, resolve_storage_path
 from pixal3d_extension.pipeline_patch import validate_pipeline_patch
+from pixal3d_extension.backend import PORTABLE_RUNTIME_LANES, portable_readiness_error
 
 SUPPORTED_RUNTIME_LANES = {
     "linux-aarch64-cp312-cuda124",
@@ -22,7 +23,7 @@ SUPPORTED_RUNTIME_LANES = {
     "windows-x64-cp311-cuda124",
     "windows-x64-cp312-cuda124",
 }
-EXPERIMENTAL_BASE_RUNTIME_LANES = {"windows-x64-cp311-cuda128-blackwell"}
+EXPERIMENTAL_BASE_RUNTIME_LANES = {"windows-x64-cp311-cuda128-blackwell"} | set(PORTABLE_RUNTIME_LANES)
 SUPPORTED_RUNTIME_LANE = "linux-aarch64-cp312-cuda124"
 TRANSFORMERS_VERSION = "4.57.3"
 
@@ -43,6 +44,9 @@ def _private_transformers_version() -> str | None:
 
 
 def single_view_transformers_compatibility() -> dict | None:
+    portable_error = portable_readiness_error()
+    if portable_error is not None:
+        return portable_error
     installed = _private_transformers_version()
     if installed == TRANSFORMERS_VERSION:
         return None
@@ -229,6 +233,6 @@ def check_readiness(
         "localizable_runtime_dependencies": LOCALIZABLE_RUNTIME_DEPENDENCY_STATUS,
         "runtime_dependencies": RUNTIME_DEPENDENCY_STATUS,
         "import_validation": import_validation or {},
-        **({"channel": "experimental", "scope": "base-only", "inference_validated": False}
+        **({"channel": "experimental", "scope": "single-image-and-multiview" if runtime_lane in PORTABLE_RUNTIME_LANES else "base-only", "inference_validated": False}
            if runtime_lane in EXPERIMENTAL_BASE_RUNTIME_LANES else {}),
     }

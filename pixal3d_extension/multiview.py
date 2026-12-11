@@ -572,16 +572,27 @@ def run_multiview(
             naf_loader = _local_naf_extractors(inference_mv, Path(naf_path).resolve()) if real_inference else nullcontext()
             with loader, naf_loader:
                 _check_cancel(cancel_event)
+                device_kwargs = {}
+                if real_inference:
+                    from pixal3d_extension.backend import backend_name
+
+                    if backend_name() in {"mps", "rocm"}:
+                        device_kwargs["device"] = "mps" if backend_name() == "mps" else "cuda"
                 inference_runner(
                     views_dir=str(views_dir), output_path=str(staged_glb), num_views=num_views,
                     seed=seed, model_path=str(root), config_file=str(private_config),
                     low_vram=low_vram, resolution=resolution,
                     texture_size=texture_size,
                     progress_cb=progress_cb, cancel_event=cancel_event,
+                    **device_kwargs,
                 )
         _check_cancel(cancel_event)
         if staged_glb.is_symlink() or not staged_glb.is_file() or staged_glb.stat().st_size <= 0:
             raise RuntimeError("Pixal3D MV runtime did not produce a valid GLB")
+        if real_inference and backend_name() in {"mps", "rocm"}:
+            from pixal3d_extension.pbr_validation import inspect_glb_pbr
+
+            inspect_glb_pbr(staged_glb)
         glb_path = output / final_name
         if glb_path.exists() or glb_path.is_symlink():
             raise RuntimeError(f"Pixal3D MV output already exists: {final_name}")
