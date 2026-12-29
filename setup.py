@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 import platform
+import re
 import subprocess
 import sys
 import venv as stdlib_venv
@@ -337,7 +338,8 @@ def _dependency_policy(runtime_evidence: dict[str, str]) -> dict[str, Any]:
         "natten": "0.21.0",
         "strict_validation": False,
         **({"validate_torch_abi": True, "expected_torch_cuda": "12.4"}
-           if lane in {"windows-x64-cp311-cuda124", "windows-x64-cp312-cuda124"} else {}),
+           if lane in {"windows-x64-cp311-cuda124", "windows-x64-cp312-cuda124",
+                       "linux-x64-cp311-cuda124"} else {}),
     }
 
 
@@ -444,7 +446,7 @@ def _is_known_linux_x64_missing_natten(pip_check: dict[str, Any], wheelhouse: Pa
     # The published Linux x64 cu124 bundle omits the optional native NATTEN wheel.
     # Keep strict checks for every other diagnostic; a truncated log cannot prove
     # that the missing optional dependency was the only failure.
-    if lane != "linux-x64-cp312-cuda124" or _wheelhouse_contains_natten(wheelhouse):
+    if lane not in {"linux-x64-cp311-cuda124", "linux-x64-cp312-cuda124"} or _wheelhouse_contains_natten(wheelhouse):
         return False
     if pip_check.get("returncode") != 1 or pip_check.get("output_truncated") is not False:
         return False
@@ -1083,12 +1085,62 @@ def run_setup(argv: list[str] | None = None) -> dict[str, Any]:
     }
 
 
+def _setup_failure_summary(result: dict[str, Any]) -> str:
+    """Keep the cause visible in hosts that only show setup's stderr tail."""
+    def short_text(value: Any, limit: int = 400) -> str:
+        text = str(value or "").strip().splitlines()
+        text = text[0] if text else ""
+        # Exceptions can embed complete subprocess arguments. Keep those in the
+        # existing JSON log, not in this concise UI diagnostic.
+        if "Command " in text or text.startswith(("[", "(")):
+            return "A setup subprocess failed; inspect the App log for its diagnostic."
+        text = re.sub(r"https?://\S+", "<URL>", text)
+        return " ".join("".join(char for char in text if char.isprintable()).split())[:limit]
+
+    sections = [result]
+    for key in ("runtime_lane_preflight", "wheelhouse_prepare", "dependency_install", "auxiliary_bootstrap"):
+        section = result.get(key)
+        if isinstance(section, dict) and section.get("status") == "failed":
+            sections.append(section)
+    failure = next((section for section in sections if section.get("failure_code") or section.get("code")), result)
+    code = str(failure.get("failure_code") or failure.get("code") or "setup_failed")
+    evidence = result.get("runtime_evidence") or failure.get("runtime_evidence") or {}
+    context = ", ".join(
+        f"{label}={short_text(evidence[key], 40)}"
+        for key, label in (("os", "OS"), ("arch", "arch"), ("python_tag", "Python"),
+                           ("accelerator_lane", "ABI"), ("cuda_version", "driver CUDA"), ("gpu_sm", "SM"))
+        if isinstance(evidence, dict) and key in evidence
+    )
+    detail = failure.get("message") or failure.get("reason") or result.get("reason") or ""
+    if code == "unsupported_lane":
+        detail = (
+            "No published native wheelhouse matches this runtime combination. "
+            "A matching OS/Python/CUDA wheelhouse is required before setup can install dependencies."
+        )
+    elif code == "dependency_runtime_check_failed":
+        probe = failure.get("runtime_check") or {}
+        detail = probe.get("error") or "; ".join(probe.get("validation_errors") or []) or "The native/CUDA runtime check failed."
+    elif code == "dependency_metadata_check_failed":
+        check = failure.get("pip_check") or {}
+        detail = check.get("stdout_tail") or check.get("stderr_tail") or "pip check found incompatible or missing dependencies."
+    elif code == "dependency_install_failed":
+        detail = "A dependency installation command failed; inspect dependency_install.commands in the App log."
+    summary = f"[Pixal3D setup] {short_text(code, 80)}"
+    if context:
+        summary += f" ({context})"
+    if detail:
+        summary += f": {short_text(detail)}"
+    return summary + " See Settings > Logs > App for the complete setup result."
+
+
 def main() -> None:
     result = run_setup()
     print(json.dumps(result, indent=2, sort_keys=True))
     if result.get("status") == "failed":
+        print(_setup_failure_summary(result), file=sys.stderr, flush=True)
         raise SystemExit(1)
 
 
 if __name__ == "__main__":
     main()
+

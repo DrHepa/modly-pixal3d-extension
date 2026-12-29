@@ -518,9 +518,13 @@ def detect_runtime_lane(
         # driver can use the published cu124 stack; kernel support is separate.
         if tuple(int(part) for part in cuda_version.split(".")) >= (12, 4):
             accelerator_lane = "cuda124"
-    elif os_name == "linux" and arch in {"x64", "aarch64"} and python_tag == "cp312" and int(gpu_sm) < 100:
+    elif (os_name == "linux" and int(gpu_sm) < 100
+          and ((arch in {"x64", "aarch64"} and python_tag == "cp312")
+               or (arch == "x64" and python_tag == "cp311"))):
         # Same as Windows: Modly reports driver capability, and the published Linux
-        # wheelhouses are cu124 builds, which newer pre-Blackwell drivers run.
+        # wheelhouses use cu124. CP311 x64 uses that ABI too, but select_asset
+        # still rejects it until a real checksum-pinned artifact is published.
+        # ABI selection does not qualify GPU kernels (including SM75).
         if tuple(int(part) for part in cuda_version.split(".")) >= (12, 4):
             accelerator_lane = "cuda124"
     return {
@@ -529,3 +533,4 @@ def detect_runtime_lane(
         "cuda_version": cuda_version,
         "gpu_sm": gpu_sm,
     }
+
