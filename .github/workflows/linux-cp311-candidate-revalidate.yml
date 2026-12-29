@@ -1,0 +1,99 @@
+name: Revalidate built Linux CP311 candidate
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [fix/linux-cp311-wheelhouse]
+    paths:
+      - .github/workflows/linux-cp311-candidate-revalidate.yml
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: linux-cp311-revalidate-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  contracts:
+    name: CPU contracts Python ${{ matrix.python }}
+    runs-on: ubuntu-22.04
+    strategy:
+      matrix:
+        python: ['3.11', '3.12']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Check selection, diagnostics and no-GPU classification
+        run: |
+          python -m unittest discover -s test -p test_linux_cp311_lane.py -v
+          python -m unittest discover -s test -p test_setup_failure_diagnostics.py -v
+          python -m unittest discover -s test -p test_windows_cuda_lane.py -v
+          python -m unittest discover -s test -p test_linux_natten_metadata.py -v
+          python -m unittest discover -s test -p test_linux_candidate_validation.py -v
+          bash -n tools/wheelhouse/build-linux-x64-cp312-cuda124.sh
+
+  dependency-install:
+    name: Revalidate the actual CP311 archive (no GPU)
+    needs: contracts
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    env:
+      CANDIDATE_BUILD_COMMIT: 1549dac8127ce027d1f85ff2fbd4bd06a42cbae8
+      CANDIDATE_SHA256: 685b3790b7659b09efd552823362a75bd65060584b8a7ad78a509914a546becf
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11.9'
+      - name: Require unchanged binary inputs
+        run: |
+          git fetch --depth=1 origin "${CANDIDATE_BUILD_COMMIT}"
+          git diff --exit-code "${CANDIDATE_BUILD_COMMIT}" HEAD -- \
+            tools/wheelhouse/build-linux-x64-cp312-cuda124.sh \
+            tools/wheelhouse/native-sources.linux-x64-cp312-cuda124.env.example \
+            wheels/
+      - name: Download the immutable Actions candidate
+        uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 52426906759
+          artifact-ids: 18107501748
+          merge-multiple: true
+          path: build/reused-candidate
+      - name: Verify the actual wheelhouse checksum
+        run: |
+          python - <<'PY'
+          import hashlib, os
+          from pathlib import Path
+          candidates = list(Path('build/reused-candidate').rglob('pixal3d-wheelhouse-v0.1.0-linux-x64-cp311-cuda124.zip'))
+          if len(candidates) != 1:
+              raise SystemExit(f'Expected exactly one real candidate archive, found {len(candidates)}')
+          archive = candidates[0].resolve()
+          if hashlib.sha256(archive.read_bytes()).hexdigest() != os.environ['CANDIDATE_SHA256']:
+              raise SystemExit('Candidate checksum mismatch')
+          with open(os.environ['GITHUB_ENV'], 'a') as output:
+              output.write(f'CANDIDATE_ARCHIVE={archive}\n')
+          PY
+      - name: Install system graphics runtime
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgl1
+      - name: Validate clean installation with the production setup
+        run: |
+          python tools/validation/linux_dependency_install.py \
+            --archive "${CANDIDATE_ARCHIVE}" \
+            --source-commit "${GITHUB_SHA}" \
+            --build-source-commit "${CANDIDATE_BUILD_COMMIT}" \
+            --evidence build/linux-cp311-revalidation
+      - name: Upload complete revalidation evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pixal3d-linux-cp311-revalidation-evidence
+          path: build/linux-cp311-revalidation/*
+          if-no-files-found: warn
+          retention-days: 30
