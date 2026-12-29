@@ -1,0 +1,96 @@
+name: Linux CP311 installation candidate
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [fix/linux-cp311-wheelhouse]
+    paths:
+      - setup.py
+      - modly_wheelhouse.py
+      - test/test_linux_cp311_lane.py
+      - test/test_setup_failure_diagnostics.py
+      - test/test_linux_candidate_validation.py
+      - tools/wheelhouse/build-linux-x64-cp312-cuda124.sh
+      - tools/wheelhouse/native-sources.linux-x64-cp312-cuda124.env.example
+      - tools/validation/linux_dependency_install.py
+      - requirements.txt
+      - wheels/**
+      - .github/workflows/linux-cp311-candidate.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-cp311-candidate-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  contracts:
+    name: CPU contracts Python ${{ matrix.python }}
+    runs-on: ubuntu-22.04
+    strategy:
+      matrix:
+        python: ['3.11', '3.12']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Check selection, diagnostics and build ABI
+        run: |
+          python -m unittest discover -s test -p test_linux_cp311_lane.py -v
+          python -m unittest discover -s test -p test_setup_failure_diagnostics.py -v
+          python -m unittest discover -s test -p test_windows_cuda_lane.py -v
+          python -m unittest discover -s test -p test_linux_natten_metadata.py -v
+          python -m unittest discover -s test -p test_linux_candidate_validation.py -v
+          bash -n tools/wheelhouse/build-linux-x64-cp312-cuda124.sh
+
+  native-candidate:
+    name: Build CP311 wheels and validate clean dependency install (no GPU)
+    needs: contracts
+    runs-on: ubuntu-22.04
+    timeout-minutes: 180
+    env:
+      CUDA_HOME: /usr/local/cuda-12.4
+      WHEELHOUSE_PYTHON_TAG: cp311
+      WHEELHOUSE_NATIVE_SOURCES_ENV: ${{ github.workspace }}/tools/wheelhouse/native-sources.linux-x64-cp312-cuda124.env.example
+      TORCH_CUDA_ARCH_LIST: '7.5;8.0;8.6;8.9;9.0'
+      MAX_JOBS: '2'
+      WHEELHOUSE_BUILD_STRICT_NATTEN: '0'
+      WHEELHOUSE_NATIVE_BUILD_TIMEOUT: 30m
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11.9'
+      - name: Install CUDA toolkit
+        uses: Jimver/cuda-toolkit@v0.2.35
+        with:
+          cuda: '12.4.1'
+          method: network
+          sub-packages: '["nvcc", "cudart-dev"]'
+      - name: Install native build prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libcurand-dev-12-4 libcusparse-dev-12-4 libcublas-dev-12-4 libcusolver-dev-12-4 cuda-nvrtc-dev-12-4 libgl1
+      - name: Build real CP311 candidate from pinned sources
+        run: |
+          export LIBRARY_PATH="${CUDA_HOME}/lib64:${CUDA_HOME}/lib64/stubs:${LIBRARY_PATH:-}"
+          export LD_LIBRARY_PATH="${CUDA_HOME}/lib64:${CUDA_HOME}/lib64/stubs:${LD_LIBRARY_PATH:-}"
+          bash tools/wheelhouse/build-linux-x64-cp312-cuda124.sh
+      - name: Validate clean installation with the production setup
+        run: |
+          python tools/validation/linux_dependency_install.py \
+            --archive build/wheelhouse/linux-x64-cp311-cuda124/dist/wheelhouse/pixal3d-wheelhouse-v0.1.0-linux-x64-cp311-cuda124.zip \
+            --source-commit "${GITHUB_SHA}" \
+            --evidence build/linux-cp311-validation
+      - name: Upload candidate and evidence (no release publication)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pixal3d-linux-cp311-cuda124-candidate
+          path: |
+            build/wheelhouse/linux-x64-cp311-cuda124/dist/wheelhouse/*
+            build/linux-cp311-validation/*
+          if-no-files-found: warn
+          retention-days: 30

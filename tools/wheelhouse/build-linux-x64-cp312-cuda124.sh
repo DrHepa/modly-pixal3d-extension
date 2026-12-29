@@ -1,14 +1,20 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-lane="linux-x64-cp312-cuda124"
+python_tag="${WHEELHOUSE_PYTHON_TAG:-cp312}"
+case "${python_tag}" in
+  cp311|cp312) ;;
+  *) echo "Unsupported build Python ABI: ${python_tag}; expected cp311 or cp312." >&2; exit 1 ;;
+esac
+lane="linux-x64-${python_tag}-cuda124"
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 build_root="${WHEELHOUSE_BUILD_ROOT:-${repo_root}/build/wheelhouse/${lane}}"
 work_dir="${build_root}/work"
 wheelhouse_dir="${build_root}/wheelhouse"
 dist_dir="${build_root}/dist/wheelhouse"
 archive_path="${dist_dir}/pixal3d-wheelhouse-v0.1.0-${lane}.zip"
-source_env_file="${WHEELHOUSE_NATIVE_SOURCES_ENV:-${repo_root}/tools/wheelhouse/native-sources.${lane}.env}"
+# CP311 and CP312 build from the same immutable native source revisions.
+source_env_file="${WHEELHOUSE_NATIVE_SOURCES_ENV:-${repo_root}/tools/wheelhouse/native-sources.linux-x64-cp312-cuda124.env}"
 
 pure_wheels=(
   "pixal3d_core-0.1.0+modly-py3-none-any.whl"
@@ -76,12 +82,12 @@ declare -A source_subdir_vars=(
 )
 
 declare -A wheel_globs=(
-  ["natten"]="natten-*-cp312-cp312-linux_x86_64.whl"
-  ["o_voxel"]="o_voxel-*-cp312-cp312-linux_x86_64.whl"
-  ["cumesh"]="cumesh-*-cp312-cp312-linux_x86_64.whl"
-  ["flex_gemm"]="flex_gemm-*-cp312-cp312-linux_x86_64.whl"
-  ["nvdiffrast"]="nvdiffrast-*-cp312-cp312-linux_x86_64.whl"
-  ["nvdiffrec_render"]="nvdiffrec_render-*-cp312-cp312-linux_x86_64.whl"
+  ["natten"]="natten-*-${python_tag}-${python_tag}-linux_x86_64.whl"
+  ["o_voxel"]="o_voxel-*-${python_tag}-${python_tag}-linux_x86_64.whl"
+  ["cumesh"]="cumesh-*-${python_tag}-${python_tag}-linux_x86_64.whl"
+  ["flex_gemm"]="flex_gemm-*-${python_tag}-${python_tag}-linux_x86_64.whl"
+  ["nvdiffrast"]="nvdiffrast-*-${python_tag}-${python_tag}-linux_x86_64.whl"
+  ["nvdiffrec_render"]="nvdiffrec_render-*-${python_tag}-${python_tag}-linux_x86_64.whl"
 )
 
 fail_no_placeholder() {
@@ -113,14 +119,14 @@ verify_build_prerequisites() {
     fail_no_placeholder "CUDA 12.4 toolchain is required for ${lane}; detected nvcc is not 12.4."
   fi
 
-  local python_tag
-  python_tag="$(python3 - <<'PY'
+  local detected_python_tag
+  detected_python_tag="$(python3 - <<'PY'
 import sys
 print(f'cp{sys.version_info.major}{sys.version_info.minor}')
 PY
 )"
-  if [[ "${python_tag}" != "cp312" ]]; then
-    fail_no_placeholder "Python cp312 is required for ${lane}; detected ${python_tag}."
+  if [[ "${detected_python_tag}" != "${python_tag}" ]]; then
+    fail_no_placeholder "Python ${python_tag} is required for ${lane}; detected ${detected_python_tag}."
   fi
 }
 
@@ -255,7 +261,7 @@ build_native_wheel() {
   local matches=("${wheelhouse_dir}"/${glob})
   shopt -u nullglob
   if (( ${#matches[@]} == 0 )); then
-    echo "${package}: build completed but no expected cp312 linux_x86_64 wheel matched ${glob}." >&2
+    echo "${package}: build completed but no expected ${python_tag} linux_x86_64 wheel matched ${glob}." >&2
     printf 'build_failed\n'
     return 0
   fi
@@ -363,4 +369,7 @@ main() {
   echo "Built ${archive_path}"
 }
 
-main "$@"
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+  main "$@"
+fi
+

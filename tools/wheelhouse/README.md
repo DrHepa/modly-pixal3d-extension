@@ -29,6 +29,69 @@ The cp311 metadata fix does **not** qualify cp312. Its stable archive excludes N
 
 ## Local build recipe
 
+### Linux x64 Python 3.11 candidate
+
+Modly's packaged Python is 3.11, but the currently published Linux x64 archive
+contains CP312 wheels. A Linux x64 CP311 installation therefore stops at
+`runtime_lane_preflight` with `unsupported_lane`, before model loading. Driver
+capability 12.8 is separate from the wheel's CUDA 12.4 ABI: pre-Blackwell CP311
+now normalizes the driver evidence to cu124, but selection still requires an
+actual matching archive in `wheelhouse.manifest.json`.
+
+The existing Linux builder retains CP312 as its default and accepts
+`WHEELHOUSE_PYTHON_TAG=cp311` with a real CPython 3.11 interpreter. Both ABIs use
+the same immutable source refs. It builds native wheels for the selected ABI;
+renaming CP312 files is not a supported conversion.
+
+```bash
+WHEELHOUSE_PYTHON_TAG=cp311 \
+WHEELHOUSE_NATIVE_SOURCES_ENV="$PWD/tools/wheelhouse/native-sources.linux-x64-cp312-cuda124.env.example" \
+TORCH_CUDA_ARCH_LIST='7.5;8.0;8.6;8.9;9.0' \
+bash tools/wheelhouse/build-linux-x64-cp312-cuda124.sh
+```
+
+`.github/workflows/linux-cp311-candidate.yml` builds the real candidate on Linux
+x64, Python 3.11.9, CUDA 12.4 and Torch 2.6. It includes SM75 in the compiler
+targets. Successful compilation alone does not qualify Turing inference,
+Triton kernels or an 8 GB memory budget.
+
+`tools/validation/linux_dependency_install.py` then inspects wheel metadata and
+ELF payloads, computes hashes, and exercises ordinary `setup.py` in a clean
+copy of the exact source commit. Only that temporary copy receives the local
+candidate asset and its verified cache. The test checks the actual pip commands,
+installed versions and native imports, and downloads no model weights.
+The only allowed metadata exception is the same exact missing optional NATTEN
+messages already allowed on the CP312 Linux lane.
+
+On the hosted runner, complete setup must still fail because there is no NVIDIA
+GPU. Evidence separates package installation, native imports, GPU execution and
+inference; a missing-driver import is recorded as **BLOCKED**. The workflow
+uploads the ZIP and validation evidence as Actions artifacts. It does not publish
+a release or alter the production manifest. The lane remains unavailable to
+normal installation until a real validated archive is published and pinned with
+its actual size and SHA256. Hardware validation is required for GPU support
+claims, independently of dependency installation.
+
+The first CP311 build produced a real archive in Actions run `52426906759`,
+artifact `18107501748`, from source commit
+`1549dac8127ce027d1f85ff2fbd4bd06a42cbae8`. Its wheelhouse ZIP SHA256 is
+`685b3790b7659b09efd552823362a75bd65060584b8a7ad78a509914a546becf`.
+The initial installation validator stopped at Triton 3.2's exact
+`RuntimeError: 0 active drivers ([]). There should only be one.` message on the
+GPU-less runner, after all package installs and the permitted metadata check.
+The validator now records that exact result as **BLOCKED** only with an absent
+CUDA GPU and the expected Torch/CUDA ABI. Other driver counts and errors fail.
+
+`.github/workflows/linux-cp311-candidate-revalidate.yml` checks the same immutable
+archive, with both the actual build commit and the current validation commit
+recorded separately. It checks the ZIP checksum and requires native build inputs
+and bundled wheels to be unchanged before reuse. This avoids rebuilding identical
+binaries solely to rerun validation. It remains a candidate-only workflow, subject
+to the Actions artifact's retention period; it does not publish a release or
+replace hardware tests.
+
+### Linux ARM64 recipe
+
 1. Build wheels in a clean Linux `aarch64`, Python `cp312`, CUDA `12.4` environment.
 2. Collect only the packages declared in `wheelhouse.manifest.json`.
 3. Place wheels under a top-level `wheelhouse/` directory inside the archive.
@@ -143,3 +206,4 @@ The wheelhouse contract is tested through `node --test` spawning small Python sn
 ## GitHub rate limits and auth failures
 
 Setup derives direct release asset URLs from `wheelhouse.manifest.json`; it does not list releases or enumerate assets during normal setup. This intentionally reduces GitHub API rate-limit exposure for large wheelhouse downloads. HTTP 401/403 responses are treated as `auth_required`/retryable release-access failures so setup can use the verified vendored fallback during migration, but checksum or structural failures still fail closed.
+

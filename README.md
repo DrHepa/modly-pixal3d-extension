@@ -156,7 +156,25 @@ Memory needs depend on input, resolution, and reconstruction complexity. Low VRA
 mode reduces pressure; it is not an OOM guarantee. Maintainer packaging details
 are in [the wheelhouse guide](tools/wheelhouse/README.md).
 
+Upstream's [inference CLI](https://github.com/TencentARC/Pixal3D/blob/f7cf38429b0bd264f1995f0f8743a88b1c728b94/inference.py#L296-L300)
+estimates about **10–12 GB** in Low VRAM mode and about **18 GB** in standard mode.
+These are upstream estimates, not measurements of this extension on every GPU.
+An 8 GB card is below that indicative Low VRAM budget; reliable textured generation
+on 8 GB is not established.
+
 ## Outputs and troubleshooting
+
+`unsupported_lane` during `runtime_lane_preflight` means no published native
+wheelhouse matches the operating system, Python ABI and CUDA lane. It happens
+before model loading and does not diagnose insufficient VRAM. Linux x64 with
+Modly's packaged Python 3.11 currently has no published wheelhouse; **Repair**
+cannot supply that missing release asset. The Linux CP311 build and installation
+candidate is documented in [the wheelhouse guide](tools/wheelhouse/README.md#linux-x64-python-311-candidate).
+It is not enabled in the release manifest until real artifact publication and
+validation. Do not rename CP312 wheels or replace Modly's bundled Python to bypass
+this check. Failed setup also emits a concise diagnostic to stderr so Modly can
+show the reason alongside `setup.py exited with code 1`; the full JSON remains
+in **Settings → Logs → App**.
 
 Base and MV publish only the final GLB. Scene preparation/normalization publish a
 `scene-manifest.json` bundle with essential frames, masks, camera data, object
@@ -218,3 +236,4 @@ command shown in the error. Do not replace checkpoints or native wheels blindly.
 
 The wrapper uses [MIT](LICENSE). Upstream code and model weights retain their own
 licenses and restrictions; see [Third-Party Notices](THIRD_PARTY_NOTICES.md).
+
