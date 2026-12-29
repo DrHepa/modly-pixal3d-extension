@@ -301,7 +301,8 @@ def _runtime_evidence_for_wheelhouse(wheelhouse: Path) -> dict[str, str]:
         python_tag = "cp311" if any(wheelhouse.glob("*-cp311-cp311-win_amd64.whl")) else "cp312"
         return {"os": "windows", "arch": "x64", "python_tag": python_tag, "accelerator_lane": "cuda124"}
     if "linux-x64" in text:
-        return {"os": "linux", "arch": "x64", "python_tag": "cp312", "accelerator_lane": "cuda124"}
+        python_tag = "cp311" if any(wheelhouse.glob("*-cp311-cp311-linux_x86_64.whl")) else "cp312"
+        return {"os": "linux", "arch": "x64", "python_tag": python_tag, "accelerator_lane": "cuda124"}
     return {"os": "linux", "arch": "aarch64", "python_tag": "cp312", "accelerator_lane": "cuda124"}
 
 

@@ -45,6 +45,17 @@ class LinuxCp311LaneTests(unittest.TestCase):
                 select_asset(manifest, evidence)
             self.assertEqual(error.exception.code, "unsupported_lane")
 
+    def test_internal_wheelhouse_probe_keeps_the_native_python_abi(self):
+        for tag in ("cp311", "cp312"):
+            with self.subTest(tag=tag), tempfile.TemporaryDirectory(prefix="linux-x64-") as temporary:
+                wheelhouse = Path(temporary)
+                # Routing fixture only; archive integrity is checked separately.
+                (wheelhouse / f"cumesh-0.0.1-{tag}-{tag}-linux_x86_64.whl").touch()
+                evidence = setup._runtime_evidence_for_wheelhouse(wheelhouse)
+                self.assertEqual(evidence["python_tag"], tag)
+                if tag == "cp311":
+                    self.assertTrue(setup._dependency_policy(evidence)["validate_torch_abi"])
+
     def test_blackwell_arm64_and_older_driver_do_not_gain_the_mapping(self):
         cases = [("x86_64", 120, 128, "cuda128"),
                  ("aarch64", 75, 128, "cuda128"),

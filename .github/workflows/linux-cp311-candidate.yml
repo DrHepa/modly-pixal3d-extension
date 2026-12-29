@@ -9,8 +9,12 @@ on:
       - modly_wheelhouse.py
       - test/test_linux_cp311_lane.py
       - test/test_setup_failure_diagnostics.py
+      - test/test_linux_candidate_validation.py
       - tools/wheelhouse/build-linux-x64-cp312-cuda124.sh
+      - tools/wheelhouse/native-sources.linux-x64-cp312-cuda124.env.example
       - tools/validation/linux_dependency_install.py
+      - requirements.txt
+      - wheels/**
       - .github/workflows/linux-cp311-candidate.yml
 
 permissions:
@@ -38,6 +42,7 @@ jobs:
           python -m unittest discover -s test -p test_setup_failure_diagnostics.py -v
           python -m unittest discover -s test -p test_windows_cuda_lane.py -v
           python -m unittest discover -s test -p test_linux_natten_metadata.py -v
+          python -m unittest discover -s test -p test_linux_candidate_validation.py -v
           bash -n tools/wheelhouse/build-linux-x64-cp312-cuda124.sh
 
   native-candidate:

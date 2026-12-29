@@ -72,6 +72,24 @@ normal installation until a real validated archive is published and pinned with
 its actual size and SHA256. Hardware validation is required for GPU support
 claims, independently of dependency installation.
 
+The first CP311 build produced a real archive in Actions run `52426906759`,
+artifact `18107501748`, from source commit
+`1549dac8127ce027d1f85ff2fbd4bd06a42cbae8`. Its wheelhouse ZIP SHA256 is
+`685b3790b7659b09efd552823362a75bd65060584b8a7ad78a509914a546becf`.
+The initial installation validator stopped at Triton 3.2's exact
+`RuntimeError: 0 active drivers ([]). There should only be one.` message on the
+GPU-less runner, after all package installs and the permitted metadata check.
+The validator now records that exact result as **BLOCKED** only with an absent
+CUDA GPU and the expected Torch/CUDA ABI. Other driver counts and errors fail.
+
+`.github/workflows/linux-cp311-candidate-revalidate.yml` checks the same immutable
+archive, with both the actual build commit and the current validation commit
+recorded separately. It checks the ZIP checksum and requires native build inputs
+and bundled wheels to be unchanged before reuse. This avoids rebuilding identical
+binaries solely to rerun validation. It remains a candidate-only workflow, subject
+to the Actions artifact's retention period; it does not publish a release or
+replace hardware tests.
+
 ### Linux ARM64 recipe
 
 1. Build wheels in a clean Linux `aarch64`, Python `cp312`, CUDA `12.4` environment.

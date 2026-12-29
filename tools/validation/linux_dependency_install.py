@@ -35,6 +35,7 @@ MISSING_NATTEN = {"naf 0.1.0+modly requires natten, which is not installed.",
                   "pixal3d-core 0.1.0+modly requires natten, which is not installed."}
 NO_GPU_ERRORS = ("Found no NVIDIA driver on your system", "No CUDA GPUs are available",
                  "libcuda.so.1: cannot open shared object file: No such file or directory")
+TRITON_NO_DRIVER_ERROR = "RuntimeError: 0 active drivers ([]). There should only be one."
 
 
 def require(condition, detail):
@@ -179,6 +180,13 @@ def pip_check_status(check, has_natten):
     return "PASS_WITH_KNOWN_OPTIONAL_NATTEN_ABSENT"
 
 
+def is_no_gpu_error(error, *, torch_cuda_available):
+    # Triton 3.2 raises this exact message when none of its GPU backends is
+    # active. Other counts or driver/ABI failures must remain failures.
+    return (torch_cuda_available is False and isinstance(error, str)
+            and (error == TRITON_NO_DRIVER_ERROR or any(reason in error for reason in NO_GPU_ERRORS)))
+
+
 def classify_probe(probe, modules):
     for key, expected in (("torch_version", EXPECTED["torch"]), ("torchvision_version", EXPECTED["torchvision"]),
                           ("torch_cuda_version", "12.4"), ("transformers_version", EXPECTED["transformers"])):
@@ -186,7 +194,7 @@ def classify_probe(probe, modules):
     require(probe.get("torch_cuda_available") is False, "This validation requires a runner without a CUDA GPU")
     require(not probe.get("timed_out") and probe.get("returncode", 0) == 0, probe)
     if probe.get("error"):
-        require(any(reason in probe["error"] for reason in NO_GPU_ERRORS), probe)
+        require(is_no_gpu_error(probe["error"], torch_cuda_available=probe.get("torch_cuda_available")), probe)
         return "BLOCKED"
     require(set(probe.get("imports", [])) == set(modules), probe)
     require(probe.get("upstream_imports") == [], probe)
@@ -196,15 +204,17 @@ def classify_probe(probe, modules):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--archive", type=Path, required=True)
-    parser.add_argument("--source-commit", required=True)
+    parser.add_argument("--source-commit", required=True, help="Commit of the checkout being validated.")
+    parser.add_argument("--build-source-commit", help="Commit that built the archive; defaults to --source-commit.")
     parser.add_argument("--evidence", type=Path, required=True)
     args = parser.parse_args()
+    build_source_commit = args.source_commit if args.build_source_commit is None else args.build_source_commit
     evidence, archive = args.evidence.resolve(), args.archive.resolve()
     evidence.mkdir(parents=True, exist_ok=True)
     summary = {"validation": "NOT_RUN", "package_installation": "NOT_RUN", "dependency_graph": "NOT_RUN",
                "native_imports": "NOT_RUN", "full_setup": "NOT_RUN", "hardware": "NOT_RUN",
                "weights": "NOT_RUN", "inference": "NOT_RUN", "published": False,
-               "source_commit": args.source_commit, "lane": LANE}
+               "source_commit": build_source_commit, "validation_source_commit": args.source_commit, "lane": LANE}
 
     def save(name, value):
         (evidence / name).write_text(json.dumps(value, indent=2, sort_keys=True) + "\n")
@@ -219,11 +229,13 @@ def main():
         require(sys.platform == "linux" and platform.machine().lower() in {"x86_64", "amd64"}
                 and sys.version_info[:2] == (3, 11), "Real Linux x64 CPython 3.11 required")
         require(re.fullmatch(r"[0-9a-f]{40}", args.source_commit), "Full immutable source commit required")
+        require(re.fullmatch(r"[0-9a-f]{40}", build_source_commit), "Full immutable build source commit required")
         require(archive.is_file() and archive.suffix == ".zip", "A real built wheelhouse ZIP is required")
         wheels = inspect_archive(archive)
         archive_hash = digest_file(archive)
         save("candidate-metadata.json", {"filename": archive.name, "sha256": archive_hash,
-             "size_bytes": archive.stat().st_size, "source_commit": args.source_commit,
+             "size_bytes": archive.stat().st_size, "source_commit": build_source_commit,
+             "validation_source_commit": args.source_commit,
              "published": False, "hardware_qualified": False, "wheels": wheels})
         (evidence / (archive.name + ".sha256")).write_text(f"{archive_hash}  {archive.name}\n")
         summary.update(archive_sha256=archive_hash, wheel_metadata="PASS")
@@ -232,7 +244,7 @@ def main():
         with tempfile.TemporaryDirectory(prefix="pixal3d-linux-candidate-", dir=os.environ.get("RUNNER_TEMP")) as temporary:
             extension = Path(temporary)
             copy_checkout(root, extension, args.source_commit)
-            asset = seed_candidate(extension, archive, args.source_commit, archive_hash)
+            asset = seed_candidate(extension, archive, build_source_commit, archive_hash)
             save("candidate-fixture-asset.json", asset)
             payload = {"python_exe": sys.executable, "ext_dir": str(extension), "cuda_version": 128, "gpu_sm": 75}
             summary["routing_payload_not_hardware_evidence"] = payload
@@ -291,7 +303,8 @@ def main():
             require(set(native_results) == set(modules), native_results)
             for name, observed in native_results.items():
                 if observed["status"] != "PASS":
-                    require(any(reason in observed.get("error", "") for reason in NO_GPU_ERRORS),
+                    require(is_no_gpu_error(observed.get("error", ""),
+                                            torch_cuda_available=install["runtime_check"].get("torch_cuda_available")),
                             {"unexpected_native_import_failure": name, "observation": observed})
                     observed["status"] = "BLOCKED"
             summary["native_import_observations"] = native_results
